@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3
+      - name: Lint the chart
+        run: helm lint charts/llm-gateway
+      - name: Validate rendered manifests
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz
+          helm template ci charts/llm-gateway | ./kubeconform -strict -summary -
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Compile scripts
+        run: python -m py_compile scripts/*.py
+
+  e2e:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: gateway
+          version: v0.33.0
+      - name: Install the gateway
+        run: |
+          helm install gw charts/llm-gateway --wait --timeout 15m
+          kubectl get pods -o wide
+      - name: Smoke test through the gateway
+        run: |
+          kubectl port-forward svc/gw-llm-gateway-litellm 4000:4000 > /tmp/port-forward.log 2>&1 &
+          python3 scripts/smoke_test.py --requests 10 --report smoke-report.json
+      - name: Dump state on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods
+          kubectl logs deploy/gw-llm-gateway-llamacpp --all-containers --tail=200 || true
+          kubectl logs deploy/gw-llm-gateway-litellm --tail=200 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-report
+          path: smoke-report.json
+          if-no-files-found: ignore
