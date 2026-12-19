@@ -1,0 +1,104 @@
+{{- $name := include "llm-gateway.llamacppName" . -}}
+{{- $m := .Values.llamacpp.model -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "llm-gateway.labels" . | nindent 4 }}
+    app.kubernetes.io/name: llamacpp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: llamacpp
+  template:
+    metadata:
+      labels:
+        {{- include "llm-gateway.labels" . | nindent 8 }}
+        app.kubernetes.io/name: llamacpp
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      initContainers:
+        # Download the GGUF once per pod and refuse to start if the checksum does not match.
+        - name: fetch-model
+          image: "{{ .Values.downloader.image.repository }}:{{ .Values.downloader.image.tag }}"
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              target=/models/{{ $m.file }}
+              curl -fsSL --retry 5 --retry-delay 3 -o "$target.part" "{{ $m.url }}"
+              echo "{{ $m.sha256 }}  $target.part" | sha256sum -c -
+              mv "$target.part" "$target"
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: llama-server
+          image: "{{ .Values.llamacpp.image.repository }}:{{ .Values.llamacpp.image.tag }}"
+          args:
+            - "--model"
+            - "/models/{{ $m.file }}"
+            - "--alias"
+            - "{{ .Values.llamacpp.alias }}"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8080"
+            - "--ctx-size"
+            - "{{ .Values.llamacpp.contextSize }}"
+            - "--threads"
+            - "{{ .Values.llamacpp.threads }}"
+            - "--parallel"
+            - "{{ .Values.llamacpp.parallel }}"
+            - "--metrics"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            {{- toYaml .Values.llamacpp.resources | nindent 12 }}
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: models
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "llm-gateway.labels" . | nindent 4 }}
+    app.kubernetes.io/name: llamacpp
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: llamacpp
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

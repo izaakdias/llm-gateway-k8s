@@ -1,0 +1,33 @@
+{{- $name := include "llm-gateway.litellmName" . -}}
+{{- if not .Values.litellm.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "llm-gateway.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  LITELLM_MASTER_KEY: {{ .Values.litellm.masterKey | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-config
+  labels:
+    {{- include "llm-gateway.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    model_list:
+      # "local-small" is the name clients ask for; the gateway decides where it runs.
+      - model_name: local-small
+        litellm_params:
+          model: openai/{{ .Values.llamacpp.alias }}
+          api_base: http://{{ include "llm-gateway.llamacppName" . }}:8080/v1
+          api_key: not-needed
+    litellm_settings:
+      request_timeout: {{ .Values.litellm.requestTimeoutSeconds }}
+      drop_params: true
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY

@@ -1,0 +1,47 @@
+# Local model served by llama.cpp (CPU by default, so it runs on a laptop or a CI runner).
+llamacpp:
+  image:
+    repository: ghcr.io/ggml-org/llama.cpp
+    tag: server-b13499
+  # Name the gateway and clients use for this model.
+  alias: qwen2.5-0.5b-instruct
+  model:
+    # Pinned to a repository commit and checked against its SHA-256 before the server starts.
+    url: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf
+    sha256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+    file: model.gguf
+  contextSize: 2048
+  threads: 2
+  parallel: 2
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+
+downloader:
+  image:
+    repository: curlimages/curl
+    tag: "8.24.0"
+
+# OpenAI-compatible proxy in front of every model.
+litellm:
+  image:
+    repository: ghcr.io/berriai/litellm
+    tag: main-v1.83.14-stable
+  replicas: 1
+  # Used only when existingSecret is empty. Override it for anything beyond a local test.
+  masterKey: sk-local-dev-only
+  existingSecret: ""
+  requestTimeoutSeconds: 60
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1536Mi
+
+service:
+  type: ClusterIP
+  port: 4000
