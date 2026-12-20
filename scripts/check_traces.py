@@ -9,9 +9,9 @@ API. Successful requests and rejected ones are counted apart, by the observation
 
 - every successful request must become exactly one trace, no more and no fewer;
 - the request the smoke test sends without a key must show up as an ERROR trace. LiteLLM
-  1.83.14 logs a rejected request twice (its async and sync failure handlers both reach the
-  OpenTelemetry logger), so one rejected request gives two error traces. The check asks for
-  at least one, so it does not break when LiteLLM stops doing that.
+  before BerriAI/litellm#47124 logged a rejected request twice (its async and sync failure
+  handlers both reached the OpenTelemetry logger), so one rejected request gave two error
+  traces. The check asks for at least one, so it holds on either side of that fix.
 """
 
 import argparse

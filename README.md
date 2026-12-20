@@ -33,7 +33,7 @@ client ──► LiteLLM proxy (auth, OpenAI-compatible API) ──────�
   so a model can be swapped without touching clients.
 - **Reproducible model.** The GGUF is pinned to a Hugging Face commit and checked against its SHA-256 by an init
   container before the server starts.
-- **Pinned images.** llama.cpp `server-b13499`, LiteLLM `main-v1.83.14-stable`.
+- **Pinned images.** llama.cpp `server-b13499`, LiteLLM `v1.114.2`.
 - **Auth on by default.** The proxy rejects requests without the master key; the smoke test checks that.
 - **Config changes roll the pods.** The LiteLLM deployment carries a checksum of its config.
 - **Tracing is opt-in and lives apart.** Langfuse is installed from its official chart into its own namespace
@@ -72,12 +72,18 @@ receiver, gives the same counts:
 
 In LiteLLM's proxy, an auth failure is logged by `_handle_logging_proxy_only_error`, which calls the async failure
 handler and then starts a thread with the sync one. The OpenTelemetry logger implements both, so the same rejection
-is exported twice. It looks like a double-logging quirk in LiteLLM; I have not checked whether it is tracked upstream.
+is exported twice.
+
+Before reporting it upstream I checked the latest release: it was already fixed by
+[BerriAI/litellm#47124](https://github.com/BerriAI/litellm/pull/47124) (merged 20 Oct 2026), which makes the sync
+failure run of an async request skip loggers that have an async failure hook. The same reproduction gives 2 traces
+per rejected request on 1.83.14 and 1 on 1.114.2, so the chart now pins 1.114.2. On it, the smoke test produces 11
+traces: 10 successful and 1 error.
 
 The check is now exact: successful traces must equal the requests sent, and the rejected request must show up as at
 least one ERROR trace. It waits a few seconds after the counts are met and reads again, so traces that arrive late
-fail the run. It asks for "at least one" error trace so a LiteLLM upgrade that stops logging rejections twice does not
-break CI, and the report records how many there were.
+fail the run. It asks for "at least one" error trace, so it held through the upgrade, and the report records how many
+there were.
 
 **Setup notes.**
 - ClickHouse runs through the ClickHouse operator with its webhooks off, so cert-manager is not needed on a test
@@ -126,8 +132,8 @@ cost of 0, which is its marginal token cost, not its cost: the CPU or GPU it run
 local model (`x-litellm-attempted-fallbacks: 1`) in 0.32 to 0.42 s, about the local model's normal latency. A request
 with a card number went straight to local with no fallback attempt.
 
-**What the first local run caught.** With LiteLLM's defaults, each fallback took about 4.7 s against a dead provider:
-the router retries twice with backoff before falling back, on top of the OpenAI client's own retries. Setting retries
+**What the first local run caught.** With LiteLLM's defaults (on 1.83.14), each fallback took about 4.7 s against a
+dead provider: the router retries twice with backoff before falling back, on top of the OpenAI client's own retries. Setting retries
 to 0 on the hosted route (`hosted.retries`, the chart default) brought it to about 0.03 s on a laptop. The trade-off:
 a single transient error now goes to the local model instead of being retried.
 

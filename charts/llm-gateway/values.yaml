@@ -29,7 +29,8 @@ downloader:
 litellm:
   image:
     repository: ghcr.io/berriai/litellm
-    tag: main-v1.83.14-stable
+    # v1.114.2 includes BerriAI/litellm#47124: a rejected request is logged once, not twice.
+    tag: v1.114.2
   replicas: 1
   # Used only when existingSecret is empty. Override it for anything beyond a local test.
   masterKey: sk-local-dev-only
