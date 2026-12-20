@@ -56,8 +56,24 @@ dropped the legacy ingestion route that LiteLLM's older `langfuse` callback uses
 observations API for reads. Health checks alone would have shipped a gateway that silently lost every trace; the
 end-to-end check caught it.
 
-**Open question.** 10 successful requests produced 12 traces. The check accepts "at least 10", so it passes, but the
-two extra traces are not explained yet. Next step: tag each smoke-test run and assert an exact count.
+**Why 10 requests gave 12 traces.** The first green run counted 12 traces for 10 successful requests: 22
+observations, 12 generations and 10 spans. The two extra traces come from the one request the smoke test sends
+*without* a key. A local run against the same LiteLLM version (1.83.14), with a fake model backend and an OTLP
+receiver, gives the same counts:
+
+| request | traces | spans per trace |
+|---|---|---|
+| successful completion | 1 | 2: `litellm_request` (a generation in Langfuse) and `raw_gen_ai_request` |
+| rejected (401, no key) | **2** | 1 each: `litellm_request` with status ERROR |
+
+In LiteLLM's proxy, an auth failure is logged by `_handle_logging_proxy_only_error`, which calls the async failure
+handler and then starts a thread with the sync one. The OpenTelemetry logger implements both, so the same rejection
+is exported twice. It looks like a double-logging quirk in LiteLLM; I have not checked whether it is tracked upstream.
+
+The check is now exact: successful traces must equal the requests sent, and the rejected request must show up as at
+least one ERROR trace. It waits a few seconds after the counts are met and reads again, so traces that arrive late
+fail the run. It asks for "at least one" error trace so a LiteLLM upgrade that stops logging rejections twice does not
+break CI, and the report records how many there were.
 
 **Setup notes.**
 - ClickHouse runs through the ClickHouse operator with its webhooks off, so cert-manager is not needed on a test
@@ -75,7 +91,8 @@ Every push runs three jobs:
    The run summary shows latency, and `smoke-report.json` is attached as an artifact.
 3. **e2e-observability**: the same cluster plus the ClickHouse operator and Langfuse, the gateway with tracing on, the
    smoke test, then [`scripts/check_traces.py`](scripts/check_traces.py), which polls Langfuse until every request
-   shows up as a trace (or fails after 4 minutes).
+   shows up as a trace (or fails after 4 minutes). Successful traces must match the requests exactly, and the
+   rejected request must show up as an error.
 
 Those latencies come from a shared CPU runner with a 0.5B model. They show the path works end to end; they are not a
 benchmark. Real numbers come in milestone 3.

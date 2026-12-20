@@ -5,7 +5,13 @@ queue -> worker -> ClickHouse), so the script polls until the expected number of
 appears or the deadline passes, then reports what one generation recorded.
 
 Langfuse v4 removed the old /api/public/traces read route; this uses the v2 observations
-API and counts distinct trace ids among the generations.
+API. Successful requests and rejected ones are counted apart, by the observation's level:
+
+- every successful request must become exactly one trace, no more and no fewer;
+- the request the smoke test sends without a key must show up as an ERROR trace. LiteLLM
+  1.83.14 logs a rejected request twice (its async and sync failure handlers both reach the
+  OpenTelemetry logger), so one rejected request gives two error traces. The check asks for
+  at least one, so it does not break when LiteLLM stops doing that.
 """
 
 import argparse
@@ -32,25 +38,36 @@ def main():
     parser.add_argument("--public-key", default=os.environ.get("LANGFUSE_PUBLIC_KEY", "pk-lf-local-dev-only"))
     parser.add_argument("--secret-key", default=os.environ.get("LANGFUSE_SECRET_KEY", "sk-lf-local-dev-only"))
     parser.add_argument("--expected", type=int, default=10, help="successful requests sent by the smoke test")
+    parser.add_argument("--min-errors", type=int, default=1, help="error traces expected from the rejected request")
+    parser.add_argument("--settle", type=int, default=15, help="seconds to wait for stragglers once the counts are met")
     parser.add_argument("--deadline", type=int, default=240, help="seconds to wait for ingestion")
     parser.add_argument("--report", default="trace-report.json")
     args = parser.parse_args()
 
     window_start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800))
-    started = time.monotonic()
-    rows, generations, trace_ids, last_error = [], [], set(), None
-    while time.monotonic() - started < args.deadline:
+
+    def fetch():
         query = urllib.parse.urlencode({
             "fromStartTime": window_start,
             "toStartTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 300)),
             "fields": "core,basic,usage,metrics,model",
             "limit": 1000,
         })
+        return get(args.base_url, f"/api/public/v2/observations?{query}", args.public_key, args.secret_key).get("data", [])
+
+    def split(rows):
+        errors = {r.get("traceId") for r in rows if r.get("level") == "ERROR"}
+        ok = {r.get("traceId") for r in rows if r.get("type") == "GENERATION"} - errors
+        return ok, errors
+
+    started = time.monotonic()
+    rows, ok_traces, error_traces, last_error, met = [], set(), set(), None, False
+    while time.monotonic() - started < args.deadline:
         try:
-            rows = get(args.base_url, f"/api/public/v2/observations?{query}", args.public_key, args.secret_key).get("data", [])
-            generations = [r for r in rows if r.get("type") == "GENERATION"]
-            trace_ids = {r.get("traceId") for r in generations}
-            if len(trace_ids) >= args.expected:
+            rows = fetch()
+            ok_traces, error_traces = split(rows)
+            if len(ok_traces) >= args.expected and len(error_traces) >= args.min_errors:
+                met = True
                 break
         except urllib.error.HTTPError as err:
             last_error = f"HTTP {err.code}: {err.read()[:300].decode(errors='replace')}"
@@ -58,15 +75,25 @@ def main():
             last_error = str(err)
         time.sleep(5)
     waited = round(time.monotonic() - started, 1)
-    traces = sorted(trace_ids)
+    if met:
+        # Counts are met; wait a little and read again, so extra traces arriving late are caught.
+        time.sleep(args.settle)
+        rows = fetch()
+        ok_traces, error_traces = split(rows)
+    generations = [r for r in rows if r.get("type") == "GENERATION" and r.get("traceId") in ok_traces]
+    has_level = any("level" in r for r in rows)
 
     sample = generations[0] if generations else {}
     report = {
         "expected_traces": args.expected,
-        "traces_found": len(traces),
+        "traces_found": len(ok_traces),
+        "error_traces_found": len(error_traces),
+        "min_error_traces": args.min_errors,
+        "error_observation_names": sorted({r.get("name") for r in rows if r.get("level") == "ERROR"}),
         "generations_found": len(generations),
         "observations_found": len(rows),
         "observation_types": sorted({r.get("type") for r in rows if r.get("type")}),
+        "observation_names": sorted({r.get("name") for r in rows if r.get("name")}),
         "seconds_until_visible": waited,
         "sample_generation": {
             "model": sample.get("model"),
@@ -85,13 +112,20 @@ def main():
     if summary:
         with open(summary, "a") as fh:
             fh.write("### Langfuse traces\n\n")
-            fh.write("| expected | traces | generations | visible after (s) | sample model | sample usage |\n")
+            fh.write("| expected | traces | error traces | visible after (s) | sample model | sample usage |\n")
             fh.write("|---|---|---|---|---|---|\n")
-            fh.write(f"| {args.expected} | {len(traces)} | {len(generations)} | {waited} | "
+            fh.write(f"| {args.expected} | {len(ok_traces)} | {len(error_traces)} | {waited} | "
                      f"{report['sample_generation']['model']} | {report['sample_generation']['usage']} |\n")
 
-    if len(traces) < args.expected:
-        sys.exit(f"expected {args.expected} traces, found {len(traces)} after {waited}s (last error: {last_error})")
+    problems = []
+    if not has_level:
+        problems.append("observations carry no level field, so errors cannot be told apart")
+    if len(ok_traces) != args.expected:
+        problems.append(f"expected exactly {args.expected} successful traces, found {len(ok_traces)}")
+    if len(error_traces) < args.min_errors:
+        problems.append(f"expected at least {args.min_errors} error trace(s) for the rejected request, found {len(error_traces)}")
+    if problems:
+        sys.exit(f"trace check failed after {waited}s: " + "; ".join(problems) + f" (last error: {last_error})")
 
 
 if __name__ == "__main__":
