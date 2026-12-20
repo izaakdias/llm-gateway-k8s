@@ -1,0 +1,74 @@
+# Langfuse (official chart, langfuse/langfuse 2.4.1) sized for a single-node kind cluster.
+# Every secret below is a throwaway value for local and CI clusters. Do not reuse them anywhere else.
+langfuse:
+  salt:
+    value: ci-only-salt
+  nextauth:
+    url: http://localhost:3000
+    secret:
+      value: ci-only-nextauth-secret
+  encryptionKey:
+    value: "0000000000000000000000000000000000000000000000000000000000000000"
+  # Headless setup: create the org, project and API keys at startup, so the gateway and the
+  # trace check can use them without anyone clicking through the UI.
+  additionalEnv:
+    - name: LANGFUSE_INIT_ORG_ID
+      value: gateway-org
+    - name: LANGFUSE_INIT_ORG_NAME
+      value: llm-gateway
+    - name: LANGFUSE_INIT_PROJECT_ID
+      value: gateway
+    - name: LANGFUSE_INIT_PROJECT_NAME
+      value: llm-gateway
+    - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+      value: pk-lf-local-dev-only
+    - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+      value: sk-lf-local-dev-only
+    - name: LANGFUSE_INIT_USER_EMAIL
+      value: admin@example.com
+    - name: LANGFUSE_INIT_USER_NAME
+      value: admin
+    - name: LANGFUSE_INIT_USER_PASSWORD
+      value: local-dev-only-password
+
+postgresql:
+  auth:
+    password: ci-only-postgres
+  storage:
+    requestedSize: 2Gi
+
+redis:
+  auth:
+    password: ci-only-redis
+
+clickhouse:
+  auth:
+    password: ci-only-clickhouse
+  cluster:
+    replicas: 1
+    storage:
+      size: 5Gi
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        memory: 3Gi
+  keeper:
+    # The chart requires Keeper even for one ClickHouse replica; one Keeper node is enough here.
+    replicas: 1
+    storage:
+      size: 1Gi
+
+s3:
+  auth:
+    rootPassword: ci-only-s3
+  allInOne:
+    data:
+      size: 2Gi
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 1Gi
