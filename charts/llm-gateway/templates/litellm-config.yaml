@@ -30,8 +30,7 @@ data:
       request_timeout: {{ .Values.litellm.requestTimeoutSeconds }}
       drop_params: true
       {{- if .Values.langfuse.enabled }}
-      success_callback: [{{ .Values.langfuse.callback | quote }}]
-      failure_callback: [{{ .Values.langfuse.callback | quote }}]
+      callbacks: [{{ .Values.langfuse.callback | quote }}]
       {{- end }}
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY

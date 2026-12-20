@@ -3,6 +3,9 @@
 Run it after smoke_test.py against a fresh cluster. Langfuse ingests asynchronously (web ->
 queue -> worker -> ClickHouse), so the script polls until the expected number of traces
 appears or the deadline passes, then reports what one generation recorded.
+
+Langfuse v4 removed the old /api/public/traces read route; this uses the v2 observations
+API and counts distinct trace ids among the generations.
 """
 
 import argparse
@@ -12,6 +15,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -32,36 +36,44 @@ def main():
     parser.add_argument("--report", default="trace-report.json")
     args = parser.parse_args()
 
+    window_start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800))
     started = time.monotonic()
-    traces, last_error = [], None
+    rows, generations, trace_ids, last_error = [], [], set(), None
     while time.monotonic() - started < args.deadline:
+        query = urllib.parse.urlencode({
+            "fromStartTime": window_start,
+            "toStartTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 300)),
+            "fields": "core,basic,usage,metrics,model",
+            "limit": 1000,
+        })
         try:
-            traces = get(args.base_url, "/api/public/traces?limit=100", args.public_key, args.secret_key).get("data", [])
-            if len(traces) >= args.expected:
+            rows = get(args.base_url, f"/api/public/v2/observations?{query}", args.public_key, args.secret_key).get("data", [])
+            generations = [r for r in rows if r.get("type") == "GENERATION"]
+            trace_ids = {r.get("traceId") for r in generations}
+            if len(trace_ids) >= args.expected:
                 break
+        except urllib.error.HTTPError as err:
+            last_error = f"HTTP {err.code}: {err.read()[:300].decode(errors='replace')}"
         except (urllib.error.URLError, ConnectionError, TimeoutError, ValueError) as err:
             last_error = str(err)
         time.sleep(5)
     waited = round(time.monotonic() - started, 1)
-
-    generations = []
-    try:
-        generations = get(args.base_url, "/api/public/observations?type=GENERATION&limit=100",
-                          args.public_key, args.secret_key).get("data", [])
-    except (urllib.error.URLError, ConnectionError, TimeoutError, ValueError) as err:
-        last_error = str(err)
+    traces = sorted(trace_ids)
 
     sample = generations[0] if generations else {}
     report = {
         "expected_traces": args.expected,
         "traces_found": len(traces),
         "generations_found": len(generations),
+        "observations_found": len(rows),
+        "observation_types": sorted({r.get("type") for r in rows if r.get("type")}),
         "seconds_until_visible": waited,
         "sample_generation": {
             "model": sample.get("model"),
-            "usage": sample.get("usageDetails") or sample.get("usage"),
-            "latency_s": sample.get("latency"),
-            "cost": sample.get("calculatedTotalCost", sample.get("costDetails")),
+            "usage": sample.get("usageDetails"),
+            "latency": sample.get("latency"),
+            "time_to_first_token": sample.get("timeToFirstToken"),
+            "total_cost": sample.get("totalCost"),
         },
         "last_error": last_error,
     }

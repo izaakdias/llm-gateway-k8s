@@ -46,8 +46,9 @@ litellm:
 langfuse:
   enabled: false
   host: http://langfuse-web.observability.svc.cluster.local:3000
-  # LiteLLM callback: "langfuse" (Langfuse SDK) or "langfuse_otel" (OpenTelemetry endpoint).
-  callback: langfuse
+  # LiteLLM callback. "langfuse_otel" exports OpenTelemetry spans to <host>/api/public/otel, the
+  # only ingestion route Langfuse v4 serves. The legacy "langfuse" callback only works with Langfuse v3 or older.
+  callback: langfuse_otel
   # Secret with LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. Required when enabled.
   existingSecret: ""
 
