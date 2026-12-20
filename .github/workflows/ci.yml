@@ -62,3 +62,52 @@ jobs:
           name: smoke-report
           path: smoke-report.json
           if-no-files-found: ignore
+
+  # Same gateway, plus Langfuse in its own namespace: every request must show up as a trace.
+  e2e-observability:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LANGFUSE_PUBLIC_KEY: pk-lf-local-dev-only
+      LANGFUSE_SECRET_KEY: sk-lf-local-dev-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: gateway
+          version: v0.33.0
+      - name: Install the ClickHouse operator (Langfuse stores traces in ClickHouse)
+        run: make operator
+      - name: Install Langfuse
+        run: make observability
+      - name: Install the gateway with tracing on
+        run: |
+          make deploy-traced
+          kubectl get pods -A -o wide
+      - name: Smoke test, then check the traces
+        run: |
+          kubectl port-forward svc/gw-llm-gateway-litellm 4000:4000 > /tmp/pf-gateway.log 2>&1 &
+          kubectl -n observability port-forward svc/langfuse-web 3000:3000 > /tmp/pf-langfuse.log 2>&1 &
+          python3 scripts/smoke_test.py --requests 10 --report smoke-report.json
+          python3 scripts/check_traces.py --expected 10 --report trace-report.json
+      - name: Dump state on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60
+          kubectl -n observability describe pods | tail -200
+          kubectl -n observability logs deploy/langfuse-web --tail=150 || true
+          kubectl -n observability logs deploy/langfuse-worker --tail=150 || true
+          kubectl logs deploy/gw-llm-gateway-litellm --tail=150 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: observability-reports
+          path: |
+            smoke-report.json
+            trace-report.json
+          if-no-files-found: ignore
