@@ -1,0 +1,10 @@
+# Gateway values for kind and CI: the "hosted" route points at the in-cluster stub provider.
+# For a real provider, set hosted.model (e.g. openai/gpt-4o-mini), drop apiBase, put the key in a
+# Secret with HOSTED_API_KEY, and leave the prices empty so LiteLLM's price map applies.
+hosted:
+  enabled: true
+  model: openai/stub-hosted
+  apiBase: http://stub-provider:8080/v1
+  # Example prices so cost tracking has something to count. Not any provider's real price.
+  inputCostPerToken: 0.00000015
+  outputCostPerToken: 0.0000006

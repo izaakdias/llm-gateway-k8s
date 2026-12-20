@@ -32,6 +32,10 @@ spec:
             - secretRef:
                 name: {{ required "langfuse.existingSecret is required when langfuse.enabled is true" .Values.langfuse.existingSecret }}
             {{- end }}
+            {{- if and .Values.hosted.enabled .Values.hosted.existingSecret }}
+            - secretRef:
+                name: {{ .Values.hosted.existingSecret }}
+            {{- end }}
           {{- if .Values.langfuse.enabled }}
           env:
             - name: LANGFUSE_HOST

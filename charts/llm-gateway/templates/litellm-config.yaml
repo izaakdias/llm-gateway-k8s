@@ -17,6 +17,10 @@ metadata:
   name: {{ $name }}-config
   labels:
     {{- include "llm-gateway.labels" . | nindent 4 }}
+{{- $piiHook := and .Values.hosted.enabled .Values.routing.piiToLocal }}
+{{- $callbacks := list }}
+{{- if $piiHook }}{{- $callbacks = append $callbacks "pii_router.proxy_handler_instance" }}{{- end }}
+{{- if .Values.langfuse.enabled }}{{- $callbacks = append $callbacks .Values.langfuse.callback }}{{- end }}
 data:
   config.yaml: |
     model_list:
@@ -26,11 +30,38 @@ data:
           model: openai/{{ .Values.llamacpp.alias }}
           api_base: http://{{ include "llm-gateway.llamacppName" . }}:8080/v1
           api_key: not-needed
+      {{- if .Values.hosted.enabled }}
+      # "hosted" leaves the cluster: personal data never reaches it (pii_router), and it falls back to local.
+      - model_name: hosted
+        litellm_params:
+          model: {{ .Values.hosted.model | quote }}
+          {{- with .Values.hosted.apiBase }}
+          api_base: {{ . | quote }}
+          {{- end }}
+          api_key: {{ if .Values.hosted.existingSecret }}os.environ/HOSTED_API_KEY{{ else }}not-needed{{ end }}
+          timeout: {{ .Values.hosted.timeoutSeconds }}
+          max_retries: {{ .Values.hosted.retries }}
+          num_retries: {{ .Values.hosted.retries }}
+          {{- with .Values.hosted.inputCostPerToken }}
+          input_cost_per_token: {{ . }}
+          {{- end }}
+          {{- with .Values.hosted.outputCostPerToken }}
+          output_cost_per_token: {{ . }}
+          {{- end }}
+      {{- end }}
     litellm_settings:
       request_timeout: {{ .Values.litellm.requestTimeoutSeconds }}
       drop_params: true
-      {{- if .Values.langfuse.enabled }}
-      callbacks: [{{ .Values.langfuse.callback | quote }}]
+      {{- if $callbacks }}
+      callbacks: {{ toJson $callbacks }}
       {{- end }}
+    {{- if and .Values.hosted.enabled .Values.routing.fallbackToLocal }}
+    router_settings:
+      fallbacks: [{"hosted": ["local-small"]}]
+    {{- end }}
     general_settings:
       master_key: os.environ/LITELLM_MASTER_KEY
+  {{- if $piiHook }}
+  pii_router.py: |
+{{ .Files.Get "files/pii_router.py" | indent 4 }}
+  {{- end }}

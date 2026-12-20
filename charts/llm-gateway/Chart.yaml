@@ -2,5 +2,5 @@ apiVersion: v2
 name: llm-gateway
 description: Self-hosted LLM gateway on Kubernetes - a local model served by llama.cpp behind a LiteLLM proxy.
 type: application
-version: 0.1.0
+version: 0.2.0
 appVersion: "0.1.0"

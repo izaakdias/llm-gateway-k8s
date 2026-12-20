@@ -52,6 +52,32 @@ langfuse:
   # Secret with LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. Required when enabled.
   existingSecret: ""
 
+# Optional hosted (paid) provider behind the same gateway. Clients ask for model "hosted".
+hosted:
+  enabled: false
+  # LiteLLM model string, e.g. openai/gpt-4o-mini. deploy/routing-values.yaml points it at a stub.
+  model: openai/gpt-4o-mini
+  # Empty means the provider's default endpoint.
+  apiBase: ""
+  # Secret with HOSTED_API_KEY. Empty means no key is sent (fine for the stub, not for a real provider).
+  existingSecret: ""
+  # USD per token. Leave empty to use LiteLLM's price map, which knows the public models.
+  inputCostPerToken: ""
+  outputCostPerToken: ""
+  timeoutSeconds: 20
+  # Retries on the hosted provider before falling back. LiteLLM's default (2 router retries with
+  # backoff, plus the OpenAI client's own) made each fallback take ~4.7 s when the provider was
+  # down; with 0 it took ~0.03 s. A single blip then goes to the local model instead of a retry.
+  retries: 0
+
+routing:
+  # Before any call leaves the cluster, requests to "hosted" that carry personal data
+  # (email, phone, card, UK NI number, IBAN, CPF) are rewritten to the local model.
+  # Fails closed: content the hook cannot inspect also stays local. See files/pii_router.py.
+  piiToLocal: true
+  # When the hosted provider errors or times out, answer from the local model instead.
+  fallbackToLocal: true
+
 service:
   type: ClusterIP
   port: 4000
