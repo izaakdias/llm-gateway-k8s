@@ -42,6 +42,15 @@ litellm:
     limits:
       memory: 1536Mi
 
+# Send one trace per request to Langfuse (deployed separately, see deploy/langfuse-values.yaml).
+langfuse:
+  enabled: false
+  host: http://langfuse-web.observability.svc.cluster.local:3000
+  # LiteLLM callback: "langfuse" (Langfuse SDK) or "langfuse_otel" (OpenTelemetry endpoint).
+  callback: langfuse
+  # Secret with LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY. Required when enabled.
+  existingSecret: ""
+
 service:
   type: ClusterIP
   port: 4000
