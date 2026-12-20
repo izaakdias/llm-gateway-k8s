@@ -1,0 +1,62 @@
+# Stand-in for a paid provider, for kind and CI only. The code comes from a ConfigMap built
+# from stub_provider.py (see `make stub`), so the image is a stock Python one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stub-provider
+  labels:
+    app.kubernetes.io/name: stub-provider
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stub-provider
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stub-provider
+    spec:
+      containers:
+        - name: stub
+          image: python:3.13.18-alpine3.25
+          command: ["python", "-u", "/app/stub_provider.py"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: stub-provider-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-provider
+  labels:
+    app.kubernetes.io/name: stub-provider
+spec:
+  selector:
+    app.kubernetes.io/name: stub-provider
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
