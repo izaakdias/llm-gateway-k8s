@@ -3,7 +3,7 @@
 [![ci](https://github.com/izaakdias/llm-gateway-k8s/actions/workflows/ci.yml/badge.svg)](https://github.com/izaakdias/llm-gateway-k8s/actions/workflows/ci.yml)
 
 A self-hosted LLM gateway on Kubernetes. Clients call one OpenAI-compatible endpoint; the gateway decides which model
-serves the request, and every request will be traced, priced and measured.
+serves the request, and every request is traced, priced and measured.
 
 This is being built in public, one milestone at a time. The README says what works today and what does not exist yet.
 
@@ -13,16 +13,20 @@ This is being built in public, one milestone at a time. The README says what wor
 |---|---|---|
 | 1. Base | Helm chart: llama.cpp serving a small local model behind a LiteLLM proxy; CI deploys it to a kind cluster and runs an end-to-end smoke test on every push | **done** |
 | 2. Observability | Langfuse in its own namespace; LiteLLM exports an OpenTelemetry trace per request; CI checks the traces arrive | **done** |
-| 3. Routing | Route by data sensitivity (PII stays on the local model), cost and latency; fallback on errors and timeouts; load test (TTFT, p95, cost per 1k requests) | planned |
+| 3. Routing | Personal data stays on the local model; a hosted route with cost tracking; fallback to local when the provider fails; load test (TTFT, p95, cost per 1k requests) and an outage drill in CI | **done** |
 | 4. GPU serving | vLLM profile for GPU nodes, measured on a real GPU, compared with llama.cpp | planned |
 
 ## How it works today
 
 ```text
-client ──► LiteLLM proxy (auth, OpenAI-compatible API, model aliases) ──OTLP──► Langfuse (namespace: observability)
-              │  model "local-small"                                            web + worker
-              ▼                                                                 Postgres, ClickHouse, Valkey, SeaweedFS
-           llama.cpp server (Qwen2.5-0.5B-Instruct, Q4_K_M GGUF, CPU)
+client ──► LiteLLM proxy (auth, OpenAI-compatible API) ─────────────────OTLP──► Langfuse (namespace: observability)
+              │
+              ├─ pii_router hook: personal data in a request to "hosted"? rewrite it to "local-small"
+              │
+              ├─ model "hosted" ──► hosted provider (any OpenAI-compatible API; a stub in CI)
+              │        │ provider down or erroring
+              │        ▼ fallback
+              └─ model "local-small" ──► llama.cpp server (Qwen2.5-0.5B-Instruct, Q4_K_M GGUF, CPU)
 ```
 
 - **One name per capability, not per model.** Clients ask for `local-small`; which backend serves it is gateway config,
@@ -81,21 +85,70 @@ break CI, and the report records how many there were.
 - Langfuse's headless init creates the org, project and API keys at startup, so CI never touches the UI.
 - All keys and passwords in this repository are throwaway values for local and CI clusters.
 
+## Routing (milestone 3)
+
+Clients ask for `hosted` or `local-small`. Two rules sit in front of the hosted provider:
+
+- **Personal data never leaves the cluster.** A LiteLLM pre-call hook,
+  [`files/pii_router.py`](charts/llm-gateway/files/pii_router.py), looks for structured identifiers (email, phone
+  number, payment card with a Luhn check, UK National Insurance number, IBAN with its checksum, Brazilian CPF with its
+  check digits). If a request to `hosted` has one, the hook rewrites it to `local-small` before any provider is
+  called. The request is still answered. The hook **fails closed**: content it cannot inspect (an image part) or an
+  error while inspecting also stays local. It does not catch names, addresses or free-text health details; that needs
+  an NER model such as Presidio and is out of scope here.
+- **A provider outage is not an outage.** If the hosted provider errors or is unreachable, the router answers from the
+  local model. Requests rerouted for personal data never fall back to hosted.
+
+Which backend answered is read from LiteLLM's `x-litellm-model-api-base` response header. The body's `model` field
+echoes what the client asked for, so it cannot be trusted for this.
+
+**What CI showed** (run on 20 Dec 2026; 4 workers, 20% of requests with personal data):
+
+| | hosted (stub) | local (0.5B, CPU) |
+|---|---|---|
+| Requests, non-streamed + streamed | 152 + 48 | 48 + 12 |
+| Latency p50 / p95, non-streamed | 0.020 / 0.061 s | 1.141 / 1.418 s |
+| Time to first token p50 / p95, streamed | 0.034 / 0.054 s | 0.551 / 0.612 s |
+| Errors | 0 | 0 |
+| Requests with personal data that reached hosted | 0 | |
+
+Read these for what they are. The hosted provider in CI is a stub that answers instantly, so its column is the
+gateway's own overhead (LiteLLM, the hook and the port-forward), not a provider's latency. The local column is a 0.5B
+model on a shared CPU runner with 2 parallel slots under 4 workers.
+
+**Cost.** LiteLLM prices every hosted response (`x-litellm-response-cost`) from `input_cost_per_token` and
+`output_cost_per_token`. CI uses example prices ($0.15 and $0.60 per million tokens), not any provider's. With them,
+1,000 requests cost $0.0033 in the mix, against $0.0044 if every request had gone to hosted, because 24% were
+answered locally. The absolute numbers are tiny because the stub replies with five tokens. The local model shows a
+cost of 0, which is its marginal token cost, not its cost: the CPU or GPU it runs on is not counted.
+
+**Outage drill.** CI scales the stub to zero and sends clean requests to `hosted`: all of them succeeded from the
+local model (`x-litellm-attempted-fallbacks: 1`) in 0.32 to 0.42 s, about the local model's normal latency. A request
+with a card number went straight to local with no fallback attempt.
+
+**What the first local run caught.** With LiteLLM's defaults, each fallback took about 4.7 s against a dead provider:
+the router retries twice with backoff before falling back, on top of the OpenAI client's own retries. Setting retries
+to 0 on the hosted route (`hosted.retries`, the chart default) brought it to about 0.03 s on a laptop. The trade-off:
+a single transient error now goes to the local model instead of being retried.
+
 ## CI is the cluster
 
 Every push runs three jobs:
 
-1. **lint**: `helm lint`, the rendered manifests validated with kubeconform, scripts compiled.
-2. **e2e**: a kind cluster on the GitHub runner, `helm install --wait`, then [`scripts/smoke_test.py`](scripts/smoke_test.py)
-   through a port-forward: readiness, a request without a key must fail, and 10 chat completions must return text.
-   The run summary shows latency, and `smoke-report.json` is attached as an artifact.
+1. **lint**: `helm lint`, the rendered manifests validated with kubeconform (default and routing values), scripts
+   compiled, the PII router's unit tests.
+2. **e2e**: a kind cluster on the GitHub runner with the stub provider and the gateway with routing on. Then, through
+   a port-forward: [`scripts/smoke_test.py`](scripts/smoke_test.py) (readiness, a request without a key must fail,
+   10 chat completions must return text), [`scripts/route_test.py`](scripts/route_test.py) (clean requests reach
+   hosted with a cost, personal data stays local, streamed or not), [`scripts/load_test.py`](scripts/load_test.py)
+   (fails on any error or any personal data sent to hosted) and the outage drill. The reports are attached as
+   artifacts and summarised on the run page.
 3. **e2e-observability**: the same cluster plus the ClickHouse operator and Langfuse, the gateway with tracing on, the
    smoke test, then [`scripts/check_traces.py`](scripts/check_traces.py), which polls Langfuse until every request
    shows up as a trace (or fails after 4 minutes). Successful traces must match the requests exactly, and the
    rejected request must show up as an error.
 
-Those latencies come from a shared CPU runner with a 0.5B model. They show the path works end to end; they are not a
-benchmark. Real numbers come in milestone 3.
+All latencies come from a shared CPU runner. They show the paths work end to end; they are not a benchmark.
 
 ## Run it locally
 
@@ -107,6 +160,20 @@ make deploy       # helm install, waits for the model download and both pods
 make forward      # in another terminal: gateway on localhost:4000
 make smoke        # end-to-end check
 ```
+
+With routing (a stub stands in for the hosted provider):
+
+```bash
+make stub deploy-routed
+make forward      # in another terminal
+make routes load  # routing checks, then the load test
+make outage       # scale the stub to zero, check the fallback, bring it back
+make test         # unit tests for the PII router (needs pytest)
+```
+
+For a real provider, set `hosted.model` (for example `openai/gpt-4o-mini`), drop `hosted.apiBase`, put the key in a
+Secret as `HOSTED_API_KEY` and pass it as `hosted.existingSecret`. Leave the prices empty and LiteLLM's price map
+applies.
 
 With tracing (needs about 6 GB of RAM for Docker and more disk for the Langfuse images):
 
@@ -131,9 +198,10 @@ The default master key is for local testing only. Set `litellm.existingSecret` t
 ## Layout
 
 ```text
-charts/llm-gateway/   Helm chart (llama.cpp, LiteLLM, config, secret, optional Langfuse callback)
-deploy/               values for the official Langfuse chart on kind
-scripts/              smoke test, trace check
+charts/llm-gateway/   Helm chart (llama.cpp, LiteLLM, config, secret, PII router hook, optional Langfuse callback)
+deploy/               Langfuse values, routing values, the stub provider
+scripts/              smoke test, trace check, routing checks, load test
+tests/                unit tests for the PII router
 .github/workflows/    lint + two kind end-to-end jobs
 ```
 
