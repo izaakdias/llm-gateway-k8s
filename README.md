@@ -108,7 +108,7 @@ Clients ask for `hosted` or `local-small`. Two rules sit in front of the hosted 
 Which backend answered is read from LiteLLM's `x-litellm-model-api-base` response header. The body's `model` field
 echoes what the client asked for, so it cannot be trusted for this.
 
-**What CI showed** (run on 20 Dec 2026; 4 workers, 20% of requests with personal data):
+**What CI showed** (run on 20 Dec 2026 with LiteLLM 1.83.14; 4 workers, 20% of requests with personal data):
 
 | | hosted (stub) | local (0.5B, CPU) |
 |---|---|---|
@@ -117,6 +117,9 @@ echoes what the client asked for, so it cannot be trusted for this.
 | Time to first token p50 / p95, streamed | 0.034 / 0.054 s | 0.551 / 0.612 s |
 | Errors | 0 | 0 |
 | Requests with personal data that reached hosted | 0 | |
+
+The run after the upgrade to 1.114.2 passed the same checks, with 0 errors and 0 requests with personal data sent to
+hosted; its latencies moved with the runner (hosted p50 0.027 s, local p50 1.37 s, outage drill 0.49 to 0.59 s).
 
 Read these for what they are. The hosted provider in CI is a stub that answers instantly, so its column is the
 gateway's own overhead (LiteLLM, the hook and the port-forward), not a provider's latency. The local column is a 0.5B
