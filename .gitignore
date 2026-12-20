@@ -1,3 +1,5 @@
 smoke-report.json
 __pycache__/
 .DS_Store
+*-report*.json
+.pytest_cache/

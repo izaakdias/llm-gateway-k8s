@@ -22,11 +22,17 @@ jobs:
         run: |
           curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | tar xz
           helm template ci charts/llm-gateway | ./kubeconform -strict -summary -
+          helm template ci charts/llm-gateway -f deploy/routing-values.yaml | ./kubeconform -strict -summary -
+          ./kubeconform -strict -summary deploy/stub/stub-provider.yaml
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Compile scripts
-        run: python -m py_compile scripts/*.py
+        run: python -m py_compile scripts/*.py deploy/stub/stub_provider.py charts/llm-gateway/files/pii_router.py
+      - name: Unit tests for the PII router
+        run: |
+          python -m pip install --quiet pytest==9.2.0
+          python -m pytest -q tests
 
   e2e:
     needs: lint
@@ -41,14 +47,23 @@ jobs:
         with:
           cluster_name: gateway
           version: v0.33.0
-      - name: Install the gateway
+      - name: Install the stub provider and the gateway with routing on
         run: |
-          helm install gw charts/llm-gateway --wait --timeout 15m
+          make stub
+          make deploy-routed
           kubectl get pods -o wide
-      - name: Smoke test through the gateway
+      - name: Smoke test, routing checks and load test
         run: |
           kubectl port-forward svc/gw-llm-gateway-litellm 4000:4000 > /tmp/port-forward.log 2>&1 &
           python3 scripts/smoke_test.py --requests 10 --report smoke-report.json
+          python3 scripts/route_test.py --phase normal --report route-report-normal.json
+          python3 scripts/load_test.py --requests 200 --stream-requests 60 --concurrency 4 --report load-report.json
+      - name: Outage drill (hosted provider scaled to zero)
+        run: |
+          kubectl scale deploy/stub-provider --replicas=0
+          for i in $(seq 60); do [ -z "$(kubectl get pods -l app.kubernetes.io/name=stub-provider -o name)" ] && break; sleep 2; done
+          kubectl get pods -l app.kubernetes.io/name=stub-provider
+          python3 scripts/route_test.py --phase outage --report route-report-outage.json
       - name: Dump state on failure
         if: failure()
         run: |
@@ -56,11 +71,15 @@ jobs:
           kubectl describe pods
           kubectl logs deploy/gw-llm-gateway-llamacpp --all-containers --tail=200 || true
           kubectl logs deploy/gw-llm-gateway-litellm --tail=200 || true
+          kubectl logs deploy/stub-provider --tail=50 || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: smoke-report
-          path: smoke-report.json
+          name: gateway-reports
+          path: |
+            smoke-report.json
+            route-report-*.json
+            load-report.json
           if-no-files-found: ignore
 
   # Same gateway, plus Langfuse in its own namespace: every request must show up as a trace.
